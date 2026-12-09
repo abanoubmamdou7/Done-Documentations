@@ -5,7 +5,7 @@
 2. [Profile Management APIs](#profile-management-apis)
 3. [Profile Discovery APIs](#profile-discovery-apis)
 4. [Profile Relationships APIs](#profile-relationships-apis)
-5. [Profile Settings APIs](#profile-settings-apis)
+5. [Profile Settings APIs](#11-profile-settings-notifications)
 6. [Category Preferences APIs](#category-preferences-apis)
 7. [Posts by Profile APIs](#posts-by-profile-apis)
 
@@ -112,9 +112,6 @@ GET http://localhost:3000/api/profile/550e8400-e29b-41d4-a716-446655440000
       "username": "johndoe",
       "displayName": "John Doe",
       "avatarUrl": "https://cloudinary.com/avatar.jpg",
-      "phone": "1234567890",
-      "countryCode": "+1",
-      "gender": "MALE",
       "bio": "Fashion enthusiast | Love sharing my style with the world ✨",
       "role": "USER",
       "status": "Active",
@@ -134,6 +131,9 @@ GET http://localhost:3000/api/profile/550e8400-e29b-41d4-a716-446655440000
   }
 }
 ```
+
+**Privacy (2026-12-08):** `phone`, `countryCode` and `gender` are returned **only when you request your own profile**
+(use `GET /api/profile/me`). For other users they are not in the response.
 
 **Response Fields:**
 - `haveActiveStories`: Boolean indicating if the profile has active (non-expired) stories. Returns `true` if the profile has at least one story that hasn't expired, `false` otherwise. Useful for displaying story indicators in the UI.
@@ -538,43 +538,56 @@ GET http://localhost:3000/api/profile/blocked/list?page=1&size=25
 
 ## ⚙️ Profile Settings APIs
 
-### 11. Update Profile Settings
-**PATCH** `/api/profile/settings`
+### 11. Profile Settings (Notifications)
 
-**Description:** Update profile settings (privacy, notifications, etc.)
+> Updated 2026-12-09 — this is the current contract (the older "no user-editable settings" note is obsolete).
+> Settings are stored **per account** and are the same on every device: read them from the server, not from local storage.
 
-**Headers:**
-```
-Authorization: <token>
-Content-Type: application/json
-```
+#### 11a. Get settings
+**GET** `/api/profile/settings` — `Authorization: Bearer <token>`
 
-**Body (JSON):**
-```json
-{}
-```
-
-**Note:** Currently no user-editable settings are available. The `isBlocking` field is admin-only and cannot be changed by users. More settings can be added in the future.
-
-**Response:**
 ```json
 {
-  "message": "Profile settings updated successfully",
-  "data": {
-    "settings": {
-      "id": "550e8400-e29b-41d4-a716-446655440000",
-      "updatedAt": "2024-01-15T10:30:00.000Z"
-    },
-    "note": "No user-editable settings available. isBlocking is admin-only."
-  }
+  "message": "Profile settings retrieved successfully",
+  "data": { "settings": { "id": "<profile uuid>", "notificationsEnabled": true, "language": "ar", "updatedAt": "2026-12-08T11:30:00.000Z" } }
 }
 ```
 
-**Important Notes:**
-- `isBlocking` is an **admin-only** field used to block accounts
-- Users cannot modify `isBlocking` themselves
-- If your account shows "Account is blocked by admin", contact support
-- This endpoint is reserved for future user-editable settings (privacy, notifications, etc.)
+`GET /api/profile/me` also returns `notificationsEnabled` and `preferredLanguage`.
+
+#### 11b. Update settings
+**PATCH** `/api/profile/settings`
+
+```json
+{ "notificationsEnabled": false, "fcmToken": "<optional: this device's FCM token>" }
+```
+
+Response: same `settings` object as 11a with the stored state (`"Profile settings updated successfully"`).
+
+- `notificationsEnabled` is an **account-wide push switch**: `false` stops push on **all** devices of the account,
+  `true` turns it back on for **all** devices. Default `true`. Omitted → unchanged.
+- FCM tokens stay registered when push is off; in-app notifications (`GET /api/notifications`) are still created.
+- `fcmToken` (optional) registers this device's token.
+- Errors: `422` (`notificationsEnabled` not a boolean), `401`/`403` token errors ([auth.md](./auth.md#4-error-contract)), `404` profile not found.
+
+#### 11c. Language
+**PATCH** `/api/profile/language`
+
+```json
+{ "language": "ar" }
+```
+
+| Status | Body |
+|---|---|
+| 200 | `{ "message": "Language updated successfully", "data": { "profile": { "id": "<uuid>", "preferredLanguage": "ar", "updatedAt": "…" } } }` |
+| 422 | `{ "message": "Validation Error", "status_code": 422, "errors": { "language": "language must be one of: ar, en" } }` (or `"language is required"`) |
+| 401 / 403 | token errors |
+| 404 | `Profile not found` |
+
+The language is stored **per account**: push and in-app notifications are sent in it on every device, and API
+messages use it when a request has no `language` header (the header wins). Default for notifications: English.
+
+`isBlocking` stays admin-only and cannot be changed by users.
 
 ---
 

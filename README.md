@@ -8,7 +8,8 @@ This folder contains all Postman API documentation files organized by module.
 
 - **[admin.md](./admin.md)** - Admin endpoints for user management, content moderation, and analytics
 - **[admin-permissions.md](./admin-permissions.md)** - Admin RBAC: permissions, roles, resources, Postman collection
-- **[auth.md](./auth.md)** - Authentication and FCM token integration (login, logout, settings)
+- **[auth.md](./auth.md)** - Authentication contract: login, 2FA, refresh-token rotation, error codes, logout/sessions, delete account, FCM ownership
+- **[socket.md](./socket.md)** - Socket.io connection & authentication (token required), error codes, rooms, events
 - **[chat.md](./chat.md)** - Real-time chat system with Socket.io (conversations, messages, typing indicators)
 - **[collections.md](./collections.md)** - Collections API documentation
 - **[notifications.md](./notifications.md)** - Notifications system with Firebase Cloud Messaging
@@ -45,8 +46,8 @@ This folder contains all Postman API documentation files organized by module.
 ## 📝 Notes
 
 - All endpoints require authentication unless otherwise specified
-- Base URL: `http://localhost:YOUR_PORT/api` (or your server URL)
-- Use Bearer token authentication: `Authorization: Bearer <your-token>`
+- Base URL: `https://done.gloryfitclub.com/api` (production)
+- Use Bearer token authentication: `Authorization: Bearer <your-token>` (access tokens expire after 1 hour, see [auth.md](./auth.md))
 - Most endpoints support pagination with `page` and `size` query parameters
 
 ## ➕ Adding New Module Documentation

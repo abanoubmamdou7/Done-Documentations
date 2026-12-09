@@ -1,5 +1,7 @@
 # Notifications API Documentation for Postman
 
+> ⚠️ **Updated 2026-12-09:** FCM token ownership rules: [auth.md §8](./auth.md#8-fcm-token-ownership). Account-wide push on/off: `GET/PATCH /api/profile/settings` ([profiles.md](./profiles.md#11-profile-settings-notifications)).
+
 This document provides comprehensive API documentation for the Notifications system with Firebase Cloud Messaging (FCM) integration.
 
 ## 📋 Table of Contents

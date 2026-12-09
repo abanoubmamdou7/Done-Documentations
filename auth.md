@@ -1,642 +1,311 @@
-# FCM Token Integration - Login, Logout & Settings API Documentation
+# Authentication, Sessions & Refresh Tokens — API Contract
 
-This document provides API documentation for the integrated Firebase Cloud Messaging (FCM) token management in login, logout, and profile settings endpoints.
+> **Source of truth:** the DoneBuddy NestJS API (`Doneshops/donebuddy-nest`), production `https://done.gloryfitclub.com`.
+> Last updated **2026-12-09**. Replaces the older "FCM Token Integration" page.
+>
+> Production runs with **`ACCESS_TOKEN_TTL=1h`** (access tokens expire after one hour) and
+> **`SOCKET_REQUIRE_AUTH=true`** (the socket needs the access token). Socket contract: [socket.md](./socket.md).
+> 2FA endpoints: [auth-2fa-totp.md](./auth-2fa-totp.md).
 
 ## 📋 Table of Contents
-1. [Overview](#overview)
-2. [Login with FCM Token](#login-with-fcm-token)
-3. [Logout with FCM Token](#logout-with-fcm-token)
-4. [Change Password](#change-password)
-5. [Profile Settings - Notification Toggle](#profile-settings---notification-toggle)
-6. [Best Practices](#best-practices)
+
+1. [Tokens at a glance](#1-tokens-at-a-glance)
+2. [Login / 2FA verify / Signup responses](#2-login--2fa-verify--signup-responses)
+3. [POST /api/auth/refresh](#3-post-apiauthrefresh)
+4. [Error contract](#4-error-contract)
+5. [Logout & session revocation](#5-logout--session-revocation)
+6. [Change password](#6-change-password)
+7. [Delete account](#7-delete-account)
+8. [FCM token ownership](#8-fcm-token-ownership)
+9. [Client checklist](#9-client-checklist)
 
 ---
 
-## 🔐 Authentication
+## 1. Tokens at a glance
 
-All protected endpoints require authentication via JWT token in the Authorization header.
+| | Access token | Refresh token |
+|---|---|---|
+| Field in responses | `data.token` | `data.refreshToken` |
+| Format | JWT `{ id, role, sid, iat, exp }` | opaque random string (server stores only its hash) |
+| Sent as | `Authorization: Bearer <token>` on every API call; `auth: { token }` on the socket | body of `POST /api/auth/refresh` only |
+| Lifetime | **1 hour** (`accessTokenExpiresAt`) | **60 days sliding** from the last refresh (`refreshTokenExpiresAt`), never more than **180 days** after login |
+| Rotation | new one on every refresh | **every refresh returns a new one and the old one stops working at once** |
+| Storage | memory / secure storage | **Keychain / Keystore** (shown once) |
 
-**Header:**
-```
-Authorization: <your_jwt_token>
-```
-
-**Base URLs:**
-- Auth: `/api/auth`
-- Profile: `/api/profile`
-
----
-
-## Overview
-
-FCM token management is now **automatically integrated** into:
-- **Login** - Automatically registers FCM token when provided
-- **Logout** - Automatically unregisters FCM token when provided
-- **Profile Settings** - Toggle notifications on/off
-
-This eliminates the need for separate API calls to register/unregister tokens.
+`sessionId` (= the JWT `sid`) identifies the device session; it stays the same across refreshes.
 
 ---
 
-## 1. Login with FCM Token
+## 2. Login / 2FA verify / Signup responses
 
-**POST** `/api/auth/login`
+All of them return the same token fields inside `data`:
 
-**Description:** Login endpoint that automatically registers FCM token if provided. Works for all user roles (USER, SELLER, MEDIATOR).
-
-**Headers:**
-```
-Content-Type: application/json
-```
-
-**Request Body:**
 ```json
 {
-  "emailOrUsername": "user@example.com",
-  "password": "password123",
-  "fcmToken": "fcm-token-from-firebase-sdk",
-  "deviceId": "device-unique-id",
-  "platform": "ios"
+  "token": "<access JWT>",
+  "refreshToken": "<opaque>",
+  "accessTokenExpiresAt": "2026-12-09T13:00:00.000Z",
+  "refreshTokenExpiresAt": "2027-02-07T12:00:00.000Z",
+  "sessionId": "<uuid>"
 }
 ```
 
-**Request Body Fields:**
-| Field | Type | Required | Description |
-|-------|------|----------|-------------|
-| emailOrUsername | String | Yes | Email address or username |
-| password | String | Yes | User password |
-| fcmToken | String | No | FCM token from Firebase SDK (auto-registered if provided) |
-| deviceId | String | No | Unique device identifier |
-| platform | String | No | Platform: `"ios"`, `"android"`, or `"web"` |
+### POST /api/auth/login
 
-**Response (200 OK):**
+Request (send the device fields: they identify the session and protect refresh):
+
+```json
+{
+  "emailOrUsername": "jane",
+  "password": "…",
+  "deviceId": "ios-<stable uuid>",
+  "deviceName": "iPhone 15",
+  "platform": "ios",
+  "fcmToken": "<optional>"
+}
+```
+
+**2FA enabled (every production account):** no tokens yet:
+
+```json
+{ "message": "2FA required. Use the tempToken to complete login via /api/auth/2fa/verify",
+  "data": { "requires2fa": true, "tempToken": "<5-minute JWT>" } }
+```
+
+**2FA not enabled yet** (`mustEnable2fa: true` → the app must run the 2FA setup before other endpoints work):
+
 ```json
 {
   "message": "Login successful",
   "data": {
-    "token": "jwt-token-here",
-    "profile": {
-      "id": "uuid",
-      "displayName": "John Doe",
-      "role": "USER",
-      "phone": "1234567890",
-      "avatarUrl": "https://...",
-      "customizedPreference": true
-    },
-    "user": {
-      "id": "uuid",
-      "email": "user@example.com",
-      "username": "johndoe"
-    }
+    "token": "…", "mustEnable2fa": true,
+    "profile": { "id": "<uuid>", "displayName": "Jane", "role": "USER", "phone": "…", "avatarUrl": null, "customizedPreference": false },
+    "user": { "id": "<uuid>", "email": "jane@example.com", "username": "jane" },
+    "refreshToken": "…", "accessTokenExpiresAt": "…", "refreshTokenExpiresAt": "…", "sessionId": "…"
   }
 }
 ```
 
-**Response (401 Unauthorized):**
+### POST /api/auth/2fa/verify
+
+```json
+{ "tempToken": "<from login>", "totpCode": "123456" }
+```
+or `{ "tempToken": "…", "backupCode": "ABCD-1234" }`.
+
 ```json
 {
-  "message": "Invalid email/username or password",
-  "status_code": 401,
-  "error": {}
-}
-```
-
-**Response (403 Forbidden):**
-```json
-{
-  "message": "Account is inactive or suspended",
-  "status_code": 403,
-  "error": {}
-}
-```
-
-**Notes:**
-- FCM token registration is **non-blocking** - login succeeds even if token registration fails
-- If the same FCM token already exists, it will be updated with the current user's profile ID
-- Token registration happens automatically in the background
-- You can still use the separate `/api/notifications/register-token` endpoint if needed
-
-**Example Request (with FCM token):**
-```json
-POST /api/auth/login
-Content-Type: application/json
-
-{
-  "emailOrUsername": "johndoe",
-  "password": "SecurePass123!",
-  "fcmToken": "cXyZ123abc...",
-  "deviceId": "iPhone-14-Pro-ABC123",
-  "platform": "ios"
-}
-```
-
-**Example Request (without FCM token - still works):**
-```json
-POST /api/auth/login
-Content-Type: application/json
-
-{
-  "emailOrUsername": "johndoe",
-  "password": "SecurePass123!"
-}
-```
-
----
-
-## 2. Logout with FCM Token
-
-**POST** `/api/auth/logout`
-
-**Description:** Logout endpoint that automatically unregisters FCM tokens from the database. If `fcmToken` is provided, only that specific token is unregistered. If not provided, ALL tokens for the user are unregistered (logout from all devices).
-
-**Headers:**
-```
-Authorization: <token>
-Content-Type: application/json
-```
-
-**Request Body (Optional):**
-```json
-{
-  "fcmToken": "fcm-token-from-firebase-sdk"
-}
-```
-
-**Request Body Fields:**
-| Field | Type | Required | Description |
-|-------|------|----------|-------------|
-| fcmToken | String | No | FCM token to unregister. If not provided, ALL tokens for the user are unregistered |
-
-**Response (200 OK):**
-```json
-{
-  "message": "Logout successful",
+  "message": "2FA verified. Login successful",
   "data": {
-    "loggedOut": true
+    "token": "…",
+    "profile": { "id": "…", "displayName": "…", "role": "USER", "phone": "…", "avatarUrl": null, "customizedPreference": true },
+    "user": { "id": "…", "email": "…", "username": "…" },
+    "refreshToken": "…", "accessTokenExpiresAt": "…", "refreshTokenExpiresAt": "…", "sessionId": "…"
   }
 }
 ```
 
-**Error Responses:**
-- `401` - Unauthorized (missing or invalid token)
+The device fields given at `/login` are used for the session. Header `X-Backup-Codes-Remaining` appears when a backup
+code was used and 2 or fewer remain.
 
-**Notes:**
-- FCM token unregistration is **non-blocking** - logout succeeds even if token unregistration fails
-- **If `fcmToken` is provided:** Only that specific token is unregistered (single device logout)
-- **If `fcmToken` is NOT provided:** ALL FCM tokens for the user are fetched from database and unregistered (logout from all devices)
-- Tokens are automatically fetched from the database - no need to send token if you want to logout from all devices
-- You can still use the separate `/api/notifications/unregister-token` endpoint if needed
+### Signup
 
-**Example Request:**
-```json
-POST /api/auth/logout
-Authorization: Bearer <your-jwt-token>
-Content-Type: application/json
-
-{
-  "fcmToken": "cXyZ123abc..."
-}
-```
-
-**Example Request (without FCM token - unregisters ALL tokens):**
-```json
-POST /api/auth/logout
-Authorization: Bearer <your-jwt-token>
-Content-Type: application/json
-
-{}
-```
-
-**Behavior:**
-- **With `fcmToken`:** Unregisters only that specific device token
-- **Without `fcmToken`:** Fetches all tokens from database and unregisters all of them (logout from all devices)
+`POST /api/auth/signup/user/step3` (`"Account created successfully"`) and `POST /api/auth/signup/seller`
+(`"Seller signed up successfully"`) return the same `data` as login without 2FA (`mustEnable2fa: true`).
 
 ---
 
-## 4. Change Password
+## 3. POST /api/auth/refresh
 
-**POST** `/api/auth/change-password`
+**No `Authorization` header.** Only the refresh token in the body (works even when the access token has expired).
 
-**Description:** Allows authenticated users to change their password. Requires the current password for verification, and both new password and confirmation must match.
-
-**Headers:**
-```
-Authorization: <token>
+```http
+POST /api/auth/refresh
 Content-Type: application/json
+
+{ "refreshToken": "<stored refresh token>", "deviceId": "ios-<same stable uuid as login>", "platform": "ios", "fcmToken": "<optional>" }
 ```
 
-**Request Body:**
+`200`:
+
 ```json
 {
-  "currentPassword": "oldPassword123",
-  "newPassword": "newSecurePassword456",
-  "confirmNewPassword": "newSecurePassword456"
+  "message": "Token refreshed successfully",
+  "data": {
+    "token": "<new access JWT>",
+    "refreshToken": "<NEW refresh token>",
+    "accessTokenExpiresAt": "…",
+    "refreshTokenExpiresAt": "…",
+    "sessionId": "<same as before>"
+  }
 }
 ```
 
-**Request Body Fields:**
-| Field | Type | Required | Description |
-|-------|------|----------|-------------|
-| currentPassword | String | Yes | User's current password (for verification) |
-| newPassword | String | Yes | New password (minimum 8 characters) |
-| confirmNewPassword | String | Yes | Must match newPassword exactly |
+**Rotation:** every successful refresh invalidates the refresh token you sent. Replace **both** stored tokens
+atomically before using them.
 
-**Response (200 OK):**
+**Same device:** always send the same `deviceId` (and keep a stable User-Agent). The server uses them to tell a
+harmless retry from a stolen token.
+
+**Lost response (network drop) — recovery:** if the refresh succeeded on the server but the response never arrived,
+retry with the token you still have, from the same device, within **120 seconds**. As long as the token the server
+issued in the lost response was never used, the server rotates again and returns a fresh pair (`200`). After
+120 seconds, or from another device, the old token counts as stolen: the whole session is revoked (`SESSION_REVOKED`).
+
+**Parallel refresh:** do not run two refreshes at once (single-flight / mutex). If it still happens and the replacement
+was already used, the second gets `401 REFRESH_TOKEN_ROTATED`: re-read the stored refresh token; if it changed,
+retry once with it, otherwise go to login.
+
+Rate limit: 10 refreshes per refresh token per minute (`429` with `retryAfter` seconds).
+
+### Refresh errors
+
+| Status | `code` | Meaning | Client action |
+|---|---|---|---|
+| 401 | `REFRESH_TOKEN_INVALID` | unknown / malformed token | login |
+| 401 | `REFRESH_TOKEN_EXPIRED` | idle > 60 days or session older than 180 days | login |
+| 401 | `REFRESH_TOKEN_ROTATED` | already used by a parallel refresh | re-read stored token, retry once, else login |
+| 401 | `SESSION_REVOKED` | logged out / password changed / reuse detected | login |
+| 401 | `ACCOUNT_NOT_FOUND` | account deleted | login |
+| 403 | `ACCOUNT_INACTIVE` / `ACCOUNT_DEACTIVATED` / `ACCOUNT_BLOCKED` | account disabled by admin | show message, login |
+| 422 | — | `refreshToken` missing | bug in the app |
+| 429 | — | too many refreshes | wait `retryAfter` |
+
+---
+
+## 4. Error contract
+
+Every error has the same body; auth errors add a stable `code`. `message` is translated with the `language: ar` header —
+**switch on `code`, never on `message`.**
+
 ```json
-{
-  "success": true,
-  "message": "Password changed successfully"
-}
+{ "message": "Authorization is required", "status_code": 401, "code": "AUTH_TOKEN_MISSING" }
 ```
 
-**Error Responses:**
+Token errors are checked by the route guard **before any business logic or database write**: a request that fails
+with `ACCESS_TOKEN_EXPIRED` changed nothing and can be retried safely after the refresh.
 
-**401 Unauthorized - Incorrect Current Password:**
-```json
-{
-  "message": "Current password is incorrect",
-  "status_code": 401,
-  "error": {}
-}
-```
+### Access token (any protected endpoint)
 
-**400 Bad Request - New Password Same as Current:**
-```json
-{
-  "message": "New password must be different from current password",
-  "status_code": 400,
-  "error": {}
-}
-```
+| Status | `code` | Meaning | Client action |
+|---|---|---|---|
+| 401 | `AUTH_TOKEN_MISSING` | no `Authorization` header | login |
+| 401 | `ACCESS_TOKEN_INVALID` | malformed token / bad signature | login |
+| 401 | `ACCESS_TOKEN_EXPIRED` | token expired (also tokens issued before expiry was enabled) | **refresh once, retry the request** |
+| 401 | `SESSION_REVOKED` | logout, logout-all, password change / reset, 2FA change, reuse detected | login |
+| 401 | `ACCOUNT_NOT_FOUND` | account deleted | login |
+| 403 | `FORBIDDEN` | wrong role for this endpoint | show error (not a logout) |
+| 403 | `ACCOUNT_INACTIVE` / `ACCOUNT_DEACTIVATED` / `ACCOUNT_BLOCKED` | account disabled by admin | show message, login |
+| 403 | `TWO_FA_SETUP_REQUIRED` | 2FA not enabled yet | open 2FA setup |
 
-**400 Bad Request - Validation Error:**
-```json
-{
-  "message": "New password and confirm password must match",
-  "status_code": 400,
-  "error": {}
-}
-```
+### Password and 2FA errors (not session problems)
 
-**401 Unauthorized - Missing Token:**
-```json
-{
-  "message": "Authorization is required",
-  "status_code": 401,
-  "error": {}
-}
-```
+| Endpoint | Status | `code` |
+|---|---|---|
+| `POST /api/auth/change-password` wrong current password | **400** | `INCORRECT_CURRENT_PASSWORD` |
+| `DELETE /api/auth/account` wrong password | **400** | `INCORRECT_PASSWORD` |
+| `POST /api/auth/2fa/verify` wrong code | 400 | `INVALID_TOTP_CODE` |
+| `POST /api/auth/2fa/verify` wrong backup code | 400 | `INVALID_BACKUP_CODE` |
+| `POST /api/auth/2fa/verify` tempToken expired (> 5 min) | 401 | `TWO_FA_SESSION_EXPIRED` → login again |
+| `POST /api/auth/2fa/enable` wrong code | 400 | `INVALID_TOTP_CODE` |
 
-**Notes:**
-- ✅ Requires authentication (valid JWT token)
-- ✅ Works for all user roles (USER, SELLER, MEDIATOR)
-- ✅ Current password is verified before allowing change
-- ✅ New password must be different from current password
-- ✅ New password and confirm password must match exactly
-- ✅ Minimum password length: 8 characters
-- ✅ Password is securely hashed using bcrypt before storage
+A wrong password is never a 401, so the app can treat every 401 as a session problem. There is **no "disable 2FA"
+endpoint** in the current API.
 
-**Example Request:**
-```json
+Other shapes: `422` validation (`errors` per field), `429` rate limit (`retryAfter`).
+
+---
+
+## 5. Logout & session revocation
+
+| Endpoint | Effect |
+|---|---|
+| `POST /api/auth/logout` `{ "fcmToken": "<this device>" }` | **This device:** revokes its session → its access token (`401 SESSION_REVOKED`), refresh token and open socket die at once; unregisters the given FCM token. |
+| `POST /api/auth/logout-all` | **All devices:** every session revoked, every access/refresh token dead, sockets closed, all FCM tokens removed. |
+| `GET /api/auth/sessions` | list of active device sessions (`current: true` marks this one) |
+| `DELETE /api/auth/sessions/:id` | log out one other device (+ its FCM token) |
+
+⚠️ Always send `fcmToken` on logout. Without it the server removes the push tokens of **all** the user's devices
+(they keep working but stop receiving push).
+
+Other revocations:
+- **Password change:** every other device is logged out; this device gets a new `data.token` (see 6).
+- **Password reset (forgot password):** all devices logged out.
+- **Enabling 2FA:** other devices logged out.
+- **Delete account:** all sessions revoked (see 7).
+
+---
+
+## 6. Change password
+
+```http
 POST /api/auth/change-password
-Authorization: Bearer <your-jwt-token>
-Content-Type: application/json
+Authorization: Bearer <token>
 
-{
-  "currentPassword": "MyOldPassword123!",
-  "newPassword": "MyNewSecurePassword456!",
-  "confirmNewPassword": "MyNewSecurePassword456!"
-}
+{ "currentPassword": "…", "newPassword": "…" }
 ```
 
-**Example cURL:**
-```bash
-curl -X POST "http://localhost:3000/api/auth/change-password" \
-  -H "Authorization: Bearer YOUR_JWT_TOKEN" \
-  -H "Content-Type: application/json" \
-  -d '{
-    "currentPassword": "oldPassword123",
-    "newPassword": "newPassword456",
-    "confirmNewPassword": "newPassword456"
-  }'
-```
+`200`:
 
-**Security Features:**
-- 🔒 Current password verification prevents unauthorized changes
-- 🔒 Password hashing using bcrypt with configurable salt rounds
-- 🔒 Validation ensures new password is different from current
-- 🔒 Confirmation field prevents typos in new password
-
----
-
-## 5. Profile Settings - Notification Toggle
-
-**PATCH** `/api/profile/settings`
-
-**Description:** Update profile settings including notification preferences. Can enable/disable push notifications by managing FCM tokens.
-
-**Headers:**
-```
-Authorization: <token>
-Content-Type: application/json
-```
-
-**Request Body (Disable Notifications):**
 ```json
-{
-  "notificationsEnabled": false
-}
+{ "success": true, "message": "Password changed successfully",
+  "data": { "token": "<new access JWT>", "accessTokenExpiresAt": "…", "sessionId": "<same>" } }
 ```
 
-**Request Body (Enable Notifications):**
-```json
-{
-  "notificationsEnabled": true,
-  "fcmToken": "fcm-token-from-firebase-sdk"
-}
-```
-
-**Request Body Fields:**
-| Field | Type | Required | Description |
-|-------|------|----------|-------------|
-| notificationsEnabled | Boolean | No | Toggle notification preferences |
-| fcmToken | String | No | FCM token to register when enabling notifications (required if `notificationsEnabled: true`) |
-
-**Response (200 OK):**
-```json
-{
-  "message": "Profile settings updated successfully",
-  "data": {
-    "settings": {
-      "id": "uuid",
-      "notificationsEnabled": false,
-      "updatedAt": "2024-01-01T12:00:00.000Z"
-    }
-  }
-}
-```
-
-**Error Responses:**
-- `401` - Unauthorized
-- `404` - Profile not found
-
-**Behavior:**
-
-### When `notificationsEnabled: false`
-- **Action:** Unregisters **all** FCM tokens for the authenticated user
-- **Result:** User will not receive push notifications on any device
-- **Use Case:** User wants to disable all notifications
-
-### When `notificationsEnabled: true` + `fcmToken` provided
-- **Action:** Registers the provided FCM token
-- **Result:** User will receive push notifications on that device
-- **Use Case:** User wants to enable notifications for a specific device
-
-**Example Request (Disable Notifications):**
-```json
-PATCH /api/profile/settings
-Authorization: Bearer <your-jwt-token>
-Content-Type: application/json
-
-{
-  "notificationsEnabled": false
-}
-```
-
-**Example Request (Enable Notifications):**
-```json
-PATCH /api/profile/settings
-Authorization: Bearer <your-jwt-token>
-Content-Type: application/json
-
-{
-  "notificationsEnabled": true,
-  "fcmToken": "cXyZ123abc..."
-}
-```
+Replace the stored access token with `data.token` (the previous one stops working). The refresh token is unchanged.
+Errors: `400 INCORRECT_CURRENT_PASSWORD`, `400` "New password must be different from current password", `422` validation.
 
 ---
 
-## Best Practices
+## 7. Delete account
 
-### 1. Login Flow
-```
-1. User opens app
-2. Firebase SDK generates/retrieves FCM token
-3. User enters credentials and logs in
-4. Include fcmToken in login request
-5. Token automatically registered
-6. User receives push notifications
+```http
+DELETE /api/auth/account
+Authorization: Bearer <token>        (2FA must be enabled)
+
+{ "password": "<current password>" }
 ```
 
-### 2. Logout Flow
-```
-1. User taps logout
-2. Get current FCM token from Firebase SDK
-3. Include fcmToken in logout request
-4. Token automatically unregistered
-5. No more notifications sent to that device
-```
+| Status | Body |
+|---|---|
+| **200** | `{ "message": "Account deleted successfully" }` |
+| 400 | `{ "message": "Incorrect password", "status_code": 400, "code": "INCORRECT_PASSWORD" }` |
+| 422 | `{ "message": "Validation Error", "status_code": 422, "errors": { "password": "Password is required to confirm account deletion" } }` |
+| 401 / 403 | token / account errors (section 4) |
+| 404 | `User not found` |
 
-### 3. Change Password Flow
-```
-1. User goes to Settings > Change Password
-2. User enters current password
-3. User enters new password
-4. User confirms new password
-5. Frontend validates passwords match
-6. Send POST /api/auth/change-password
-7. Backend verifies current password
-8. Backend checks new password is different
-9. Backend hashes and updates password
-10. User receives success message
-11. User can now login with new password
-```
-
-### 4. Notification Toggle Flow
-```
-Scenario A: User wants to disable notifications
-1. User goes to Settings
-2. Toggles "Notifications" OFF
-3. Send: { "notificationsEnabled": false }
-4. All tokens unregistered
-5. No more notifications
-
-Scenario B: User wants to enable notifications
-1. User goes to Settings
-2. Get FCM token from Firebase SDK
-3. Toggles "Notifications" ON
-4. Send: { "notificationsEnabled": true, "fcmToken": "..." }
-5. Token registered
-6. User receives notifications
-```
-
-### 5. Multi-Device Support
-- Each device has its own FCM token
-- Register token on login for each device
-- Unregister token on logout for that specific device
-- User can have multiple devices registered simultaneously
-
-### 6. Token Lifecycle
-- **Token Changes:** FCM tokens can change (app reinstall, OS update)
-- **Handle Changes:** Re-register token when it changes
-- **Automatic Cleanup:** Invalid tokens are automatically removed by Firebase
-
-### 7. Error Handling
-- All FCM operations are **non-blocking**
-- Login/logout succeed even if token operations fail
-- Log errors for debugging but don't block user flow
-- Frontend can handle token registration separately if needed
+Effect: all sessions and refresh tokens revoked, open sockets closed (`auth_error SESSION_REVOKED`), account and profile
+deleted, **all FCM tokens deleted** (no more push), any old token → `401 ACCOUNT_NOT_FOUND`.
+After `200`: clear tokens, close the socket, go to login (no need to call unregister-token).
 
 ---
 
-## Comparison: Integrated vs Separate Endpoints
+## 8. FCM token ownership
 
-### Before (Separate Endpoints)
-```
-1. POST /api/auth/login
-2. POST /api/notifications/register-token (separate call)
-```
-
-### After (Integrated)
-```
-1. POST /api/auth/login (with fcmToken in body)
-   → Token automatically registered
+```http
+POST   /api/notifications/register-token     { "fcmToken": "…", "deviceId": "…", "platform": "ios|android" }
+DELETE /api/notifications/unregister-token   { "fcmToken": "…" }     → 404 if not registered to this account
 ```
 
-### Benefits of Integration
-- ✅ **Fewer API calls** - One request instead of two
-- ✅ **Better UX** - Automatic token management
-- ✅ **Simpler code** - No need to handle separate token registration
-- ✅ **More reliable** - Token registered immediately on login
+- An FCM token belongs to **one account at a time**. Registering a token that another account had **moves** it to the
+  new account (it is never shared).
+- User A logs out, user B logs in on the same phone: A's logout removes the token; B's login/registration takes it.
+  A no longer receives anything on that phone.
+- Late requests: A's late unregister after B registered does nothing (it only deletes A's rows). A's late register
+  after logout is refused (`401 SESSION_REVOKED`, A's session is gone).
+- The `fcmToken` sent at login is linked to that session; revoking the session removes it.
+- Push on/off for the whole account: `GET/PATCH /api/profile/settings` ([profiles.md](./profiles.md#11-profile-settings-notifications)).
+  Turning push off keeps the tokens registered.
 
 ---
 
-## Example Postman Collection
+## 9. Client checklist
 
-### Login with FCM Token
-```
-POST {{baseUrl}}/api/auth/login
-Content-Type: application/json
-
-{
-  "emailOrUsername": "user@example.com",
-  "password": "password123",
-  "fcmToken": "{{fcmToken}}",
-  "deviceId": "device-123",
-  "platform": "ios"
-}
-```
-
-### Logout with FCM Token
-```
-POST {{baseUrl}}/api/auth/logout
-Authorization: {{token}}
-Content-Type: application/json
-
-{
-  "fcmToken": "{{fcmToken}}"
-}
-```
-
-### Disable Notifications
-```
-PATCH {{baseUrl}}/api/profile/settings
-Authorization: {{token}}
-Content-Type: application/json
-
-{
-  "notificationsEnabled": false
-}
-```
-
-### Enable Notifications
-```
-PATCH {{baseUrl}}/api/profile/settings
-Authorization: {{token}}
-Content-Type: application/json
-
-{
-  "notificationsEnabled": true,
-  "fcmToken": "{{fcmToken}}"
-}
-```
-
-### Change Password
-```
-POST {{baseUrl}}/api/auth/change-password
-Authorization: {{token}}
-Content-Type: application/json
-
-{
-  "currentPassword": "oldPassword123",
-  "newPassword": "newPassword456",
-  "confirmNewPassword": "newPassword456"
-}
-```
-
----
-
-## Migration Guide
-
-If you're currently using separate token registration endpoints:
-
-### Old Approach
-```javascript
-// 1. Login
-const loginResponse = await fetch('/api/auth/login', {
-  method: 'POST',
-  body: JSON.stringify({ emailOrUsername, password })
-});
-
-// 2. Register token separately
-await fetch('/api/notifications/register-token', {
-  method: 'POST',
-  headers: { Authorization: `Bearer ${token}` },
-  body: JSON.stringify({ fcmToken, deviceId, platform })
-});
-```
-
-### New Approach
-```javascript
-// 1. Login with token (automatic registration)
-const loginResponse = await fetch('/api/auth/login', {
-  method: 'POST',
-  body: JSON.stringify({
-    emailOrUsername,
-    password,
-    fcmToken,      // Add this
-    deviceId,      // Add this
-    platform       // Add this
-  })
-});
-```
-
----
-
-## Notes
-
-- **Backward Compatible:** All FCM token fields are optional. Existing code without tokens will continue to work.
-- **Non-Blocking:** Token operations don't block login/logout. If token registration fails, login still succeeds.
-- **Error Handling:** Token registration errors are logged but don't affect the main operation.
-- **Multiple Devices:** Users can have multiple devices registered. Each device needs its own token.
-- **Token Updates:** If the same token is registered again, it updates the existing record (useful for account switching).
-
----
-
-## Related Documentation
-
-- [Notifications API Documentation](../notifications/POSTMAN_API_DOCUMENTATION.md)
-- [Profile API Documentation](../profiles/POSTMAN_API_DOCUMENTATION.md)
-- [Auth API Documentation](./POSTMAN_API_DOCUMENTATION.md) (if exists)
-
----
-
-## Support
-
-For issues or questions:
-1. Check error logs for token registration failures
-2. Verify FCM token is valid and not expired
-3. Ensure Firebase is properly configured
-4. Test with separate `/api/notifications/register-token` endpoint if needed
-
+1. Store `refreshToken` in Keychain / Keystore; keep `token` + `accessTokenExpiresAt`.
+2. Send the same `deviceId` on login and every refresh.
+3. On `401 ACCESS_TOKEN_EXPIRED`: one refresh (mutex), replace both tokens, retry the original request once.
+4. On a refresh network error: retry the refresh with the same token within 120 s.
+5. On `SESSION_REVOKED`, `REFRESH_TOKEN_EXPIRED`, `REFRESH_TOKEN_INVALID`, `AUTH_TOKEN_MISSING`, `ACCESS_TOKEN_INVALID`,
+   `ACCOUNT_NOT_FOUND`: clear tokens, close the socket, go to login.
+6. After every refresh: reconnect the socket with the new token ([socket.md](./socket.md)).
+7. Logout: `POST /api/auth/logout { fcmToken }`, then clear tokens.
