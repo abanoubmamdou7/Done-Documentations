@@ -1,5 +1,7 @@
 # Two-Factor Authentication (2FA) — Authenticator App API Documentation
 
+> ⚠️ **Updated 2026-12-09:** login/verify responses now include `refreshToken`, `accessTokenExpiresAt`, `refreshTokenExpiresAt`, `sessionId`; 2FA errors carry `code` (`INVALID_TOTP_CODE`, `INVALID_BACKUP_CODE`, `TWO_FA_SESSION_EXPIRED`). There is no disable-2FA endpoint. See [auth.md](./auth.md).
+
 This document covers the TOTP-based 2FA feature that allows users to secure their accounts with any authenticator app (Google Authenticator, Apple Passwords, Authy, Microsoft Authenticator, etc.).
 
 ## Table of Contents

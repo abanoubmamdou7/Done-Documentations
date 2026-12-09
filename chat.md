@@ -1,5 +1,7 @@
 # Chat API Documentation
 
+> ⚠️ **Updated 2026-12-09:** connecting and authenticating the socket now follows [socket.md](./socket.md) (access token required, `?userId=` alone is refused, `connect_error` / `auth_error` codes). The connection examples below are older.
+
 Real-time chat functionality between users using Socket.io for instant messaging.
 
 ## 📋 Overview

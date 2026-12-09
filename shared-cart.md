@@ -1,5 +1,7 @@
 # Shared Cart (Group Shopping Session) API Documentation
 
+> ⚠️ **Updated 2026-12-09:** socket connection and room rules: [socket.md](./socket.md). Active session: `GET /api/shopping-sessions/conversation/{conversationId}/active`.
+
 ## Overview
 
 Complete API documentation for the Shared Cart feature in DoneBuddy. This module enables multiple users in a chat conversation to shop together with a shared cart. When the shopping session ends, all items are automatically copied to each participant's personal cart, allowing them to checkout individually.
