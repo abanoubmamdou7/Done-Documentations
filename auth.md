@@ -1,7 +1,7 @@
 # Authentication, Sessions & Refresh Tokens — API Contract
 
 > **Source of truth:** the DoneBuddy NestJS API (`Doneshops/donebuddy-nest`), production `https://done.gloryfitclub.com`.
-> Last updated **2026-12-09**. Replaces the older "FCM Token Integration" page.
+> Last updated **2026-12-10**. Replaces the older "FCM Token Integration" page.
 >
 > Production runs with **`ACCESS_TOKEN_TTL=1h`** (access tokens expire after one hour) and
 > **`SOCKET_REQUIRE_AUTH=true`** (the socket needs the access token). Socket contract: [socket.md](./socket.md).
@@ -105,13 +105,27 @@ or `{ "tempToken": "…", "backupCode": "ABCD-1234" }`.
 }
 ```
 
-The device fields given at `/login` are used for the session. Header `X-Backup-Codes-Remaining` appears when a backup
-code was used and 2 or fewer remain.
+The device fields given at `/login` are kept in the `tempToken` and used for the session (they win over the ones sent
+to `/2fa/verify`). `/2fa/verify` also accepts them, for clients that did not send them at login. Header
+`X-Backup-Codes-Remaining` appears when a backup code was used and 2 or fewer remain.
 
 ### Signup
 
 `POST /api/auth/signup/user/step3` (`"Account created successfully"`) and `POST /api/auth/signup/seller`
 (`"Seller signed up successfully"`) return the same `data` as login without 2FA (`mustEnable2fa: true`).
+
+### Device fields (every endpoint that creates a session)
+
+`/login`, `/2fa/verify`, `/signup/user/step3`, `/signup/seller` accept, all optional:
+
+```json
+{ "deviceId": "ios-<stable uuid>", "deviceName": "iPhone 15", "platform": "ios", "fcmToken": "…" }
+```
+
+or the headers `X-Device-Id`, `X-Platform`, `X-Device-Name` (the body wins). Send the same `deviceId` on every one of
+them and on every refresh. Refresh never fails because a `deviceId` is missing; the `deviceId` only matters when a
+refresh is **retried** (section 3: recovery / theft detection). A session created without one gets it from the first
+refresh that sends it.
 
 ---
 
@@ -144,8 +158,9 @@ Content-Type: application/json
 **Rotation:** every successful refresh invalidates the refresh token you sent. Replace **both** stored tokens
 atomically before using them.
 
-**Same device:** always send the same `deviceId` (and keep a stable User-Agent). The server uses them to tell a
-harmless retry from a stolen token.
+**Same device:** always send the same `deviceId`. A normal refresh does not compare the device at all; only a
+**retry** of a token that was already rotated is checked. Then the `deviceId` decides (a changed User-Agent, e.g. a
+Flutter/Dart update, does not matter). Only a session that has no `deviceId` falls back to comparing the User-Agent.
 
 **Lost response (network drop) — recovery:** if the refresh succeeded on the server but the response never arrived,
 retry with the token you still have, from the same device, within **120 seconds**. As long as the token the server
@@ -220,18 +235,20 @@ Other shapes: `422` validation (`errors` per field), `429` rate limit (`retryAft
 
 | Endpoint | Effect |
 |---|---|
-| `POST /api/auth/logout` `{ "fcmToken": "<this device>" }` | **This device:** revokes its session → its access token (`401 SESSION_REVOKED`), refresh token and open socket die at once; unregisters the given FCM token. |
+| `POST /api/auth/logout` `{ "fcmToken": "<this device, optional>" }` | **This device only:** revokes its session → its access token (`401 SESSION_REVOKED`), refresh token and open socket die at once; removes the given FCM token, or (none given) the FCM token linked to this session at login / refresh. Other devices keep their sessions and push. **Accepts an expired access token** (signature and live session still checked), so no refresh is needed before logout. |
 | `POST /api/auth/logout-all` | **All devices:** every session revoked, every access/refresh token dead, sockets closed, all FCM tokens removed. |
 | `GET /api/auth/sessions` | list of active device sessions (`current: true` marks this one) |
-| `DELETE /api/auth/sessions/:id` | log out one other device (+ its FCM token) |
+| `DELETE /api/auth/sessions/:id` | log out one device by its `sessionId` (+ its linked FCM token); works for the current one too |
 
-⚠️ Always send `fcmToken` on logout. Without it the server removes the push tokens of **all** the user's devices
-(they keep working but stop receiving push).
+No FCM token on the device (Firebase unavailable)? Call logout without `fcmToken`: only this device's session and
+its linked token are removed. (Only very old tokens without a session id still remove the push tokens of all devices.)
+If the session is already revoked, logout returns `401 SESSION_REVOKED`: clear tokens locally anyway.
 
 Other revocations:
 - **Password change:** every other device is logged out; this device gets a new `data.token` (see 6).
 - **Password reset (forgot password):** all devices logged out.
-- **Enabling 2FA:** other devices logged out.
+- **Enabling 2FA (`POST /api/auth/2fa/enable`):** other devices are logged out. **This device keeps its access and
+  refresh tokens** (no new tokens are returned; the response has the backup codes).
 - **Delete account:** all sessions revoked (see 7).
 
 ---
@@ -308,4 +325,5 @@ DELETE /api/notifications/unregister-token   { "fcmToken": "…" }     → 404 i
 5. On `SESSION_REVOKED`, `REFRESH_TOKEN_EXPIRED`, `REFRESH_TOKEN_INVALID`, `AUTH_TOKEN_MISSING`, `ACCESS_TOKEN_INVALID`,
    `ACCOUNT_NOT_FOUND`: clear tokens, close the socket, go to login.
 6. After every refresh: reconnect the socket with the new token ([socket.md](./socket.md)).
-7. Logout: `POST /api/auth/logout { fcmToken }`, then clear tokens.
+7. Logout: `POST /api/auth/logout { fcmToken? }` (an expired access token is fine), then clear tokens whatever the result.
+8. Send `deviceId` / `platform` (body or `X-Device-*` headers) on login, signup step 3, seller signup and 2FA verify.
